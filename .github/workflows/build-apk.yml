@@ -65,6 +65,14 @@ jobs:
               android/app/src/main/AndroidManifest.xml
           fi
 
+      - name: Allow LAN networking
+        working-directory: ${{ runner.temp }}/app
+        run: |
+          set -euo pipefail
+          m=android/app/src/main/AndroidManifest.xml
+          grep -q 'android.permission.INTERNET' "$m" || sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET"/>\n    <application|' "$m"
+          grep -q 'usesCleartextTraffic' "$m" || sed -i 's|<application|<application android:usesCleartextTraffic="true"|' "$m"
+
       - name: Get packages
         working-directory: ${{ runner.temp }}/app
         run: flutter pub get
