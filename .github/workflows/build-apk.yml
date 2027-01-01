@@ -1,0 +1,102 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: write # needed to publish the APK under Releases
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      # Works with the extracted project in the repo, or with one uploaded ZIP.
+      - name: Locate the project
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/app"
+          if [ -f pubspec.yaml ]; then
+            cp -a . "$RUNNER_TEMP/app/"
+          else
+            shopt -s nullglob
+            zips=(*.zip)
+            if [ "${#zips[@]}" -ne 1 ]; then
+              echo "::error::Keep exactly one .zip in the repository root (found ${#zips[@]})."
+              exit 1
+            fi
+            unzip -q "${zips[0]}" -d "$RUNNER_TEMP/src"
+            spec=$(find "$RUNNER_TEMP/src" -name pubspec.yaml -print -quit)
+            if [ -z "$spec" ]; then
+              echo "::error::No pubspec.yaml inside ${zips[0]}."
+              exit 1
+            fi
+            cp -a "$(dirname "$spec")/." "$RUNNER_TEMP/app/"
+          fi
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          # Pinned so a new Flutter release cannot break the build unexpectedly.
+          flutter-version: '3.50.4'
+          channel: stable
+          cache: true
+
+      - name: Generate the Android platform folder
+        working-directory: ${{ runner.temp }}/app
+        run: |
+          set -euo pipefail
+          had_widget_test=false
+          [ -f test/widget_test.dart ] && had_widget_test=true
+          if [ ! -d android ]; then
+            flutter create --platforms=android --org com.edmond \
+              --project-name football_auction_manager .
+            # The template test refers to a class this app does not have.
+            $had_widget_test || rm -f test/widget_test.dart
+            sed -i 's/android:label="[^"]*"/android:label="Football Auction Manager"/' \
+              android/app/src/main/AndroidManifest.xml
+          fi
+
+      - name: Get packages
+        working-directory: ${{ runner.temp }}/app
+        run: flutter pub get
+
+      - name: Analyze
+        working-directory: ${{ runner.temp }}/app
+        run: flutter analyze --no-fatal-infos
+
+      - name: Test
+        working-directory: ${{ runner.temp }}/app
+        run: flutter test
+
+      - name: Build release APK
+        working-directory: ${{ runner.temp }}/app
+        run: |
+          flutter build apk --release --build-number=${{ github.run_number }}
+          cp build/app/outputs/flutter-apk/app-release.apk "$RUNNER_TEMP/FootballAuctionManager.apk"
+          ls -lh "$RUNNER_TEMP/FootballAuctionManager.apk"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: FootballAuctionManager-apk
+          path: ${{ runner.temp }}/FootballAuctionManager.apk
+          if-no-files-found: error
+
+      - name: Publish the APK under Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "build-${{ github.run_number }}-${{ github.run_attempt }}" \
+            "$RUNNER_TEMP/FootballAuctionManager.apk" \
+            --target "$GITHUB_SHA" \
+            --title "APK build ${{ github.run_number }}" \
+            --notes "Test build. Uninstall the previous version before installing."
+          echo "### [Download the APK]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/build-${{ github.run_number }}-${{ github.run_attempt }})" >> "$GITHUB_STEP_SUMMARY"
